@@ -246,6 +246,9 @@ const DIVISIONS = {
 
 type Division = keyof typeof DIVISIONS;
 
+// Nom provisoire écrit quand l'API FFSE n'a pas donné le nom d'une équipe.
+const isPlaceholderName = (name?: string | null) => !name || /^Team#\d+$/.test(name);
+
 // Configuration des saisons passées — conservée uniquement pour permettre
 // de récupérer un instantané des phases finales au moment de l'archivage
 // automatique (voir archiveSeasonIfNeeded). Ajouter une entrée ici à chaque
@@ -517,9 +520,26 @@ async function refreshDivision(division: Division) {
   const rankingNameMap = new Map<number, string>();
   for (const r of allRankings) rankingNameMap.set((r as any).id, r.team);
 
+  // Noms déjà enregistrés pour chaque match FFSE. Si l'API ne donne pas le nom d'une équipe
+  // (classement ou liste des équipes vide ce jour-là), on garde celui qu'on connaît déjà
+  // au lieu d'écrire un nom provisoire « Team#1234 », qui créait un match en double.
+  const knownNames = new Map<number, { home?: string; away?: string }>();
+  const knownRows = db.prepare(
+    "SELECT ffse_event_id, home_team, away_team FROM matches WHERE division = ? AND ffse_event_id IS NOT NULL ORDER BY id DESC"
+  ).all(division) as { ffse_event_id: number; home_team: string; away_team: string }[];
+  for (const row of knownRows) {
+    const known = knownNames.get(row.ffse_event_id) ?? {};
+    if (!known.home && !isPlaceholderName(row.home_team)) known.home = row.home_team;
+    if (!known.away && !isPlaceholderName(row.away_team)) known.away = row.away_team;
+    knownNames.set(row.ffse_event_id, known);
+  }
+  const teamName = (teamId: number, apiName: string | undefined, knownName: string | undefined) =>
+    [rankingNameMap.get(teamId), apiName, knownName].find(n => !isPlaceholderName(n)) ?? `Team#${teamId}`;
+
   const allMatches = rawMatches.map(m => {
     const home = teamMap.get(m.home_team_id);
     const away = teamMap.get(m.away_team_id);
+    const known = knownNames.get(m.ffse_event_id);
     return {
       ffse_event_id: m.ffse_event_id,
       matchday:    m.matchday,
@@ -527,8 +547,8 @@ async function refreshDivision(division: Division) {
       date:        m.date,
       time:        m.time,
       location:    m.location || "Terrain FFSE",
-      home_team:   rankingNameMap.get(m.home_team_id) ?? home?.name ?? `Team#${m.home_team_id}`,
-      away_team:   rankingNameMap.get(m.away_team_id) ?? away?.name ?? `Team#${m.away_team_id}`,
+      home_team:   teamName(m.home_team_id, home?.name, known?.home),
+      away_team:   teamName(m.away_team_id, away?.name, known?.away),
       home_logo:   home?.logo ?? null,
       away_logo:   away?.logo ?? null,
       score_home:  m.score_home,
@@ -564,6 +584,14 @@ async function refreshDivision(division: Division) {
       time           = excluded.time,
       location       = excluded.location,
       updated_at     = CURRENT_TIMESTAMP
+  `);
+
+  // Un match FFSE = une seule ligne. Les lignes laissées par un ancien nom d'équipe
+  // ou une ancienne journée (non saisies à la main) sont supprimées.
+  const deleteStaleDuplicates = db.prepare(`
+    DELETE FROM matches
+    WHERE division = @division AND ffse_event_id = @ffse_event_id AND manual = 0
+      AND NOT (matchday = @matchday AND home_team = @home_team AND away_team = @away_team)
   `);
 
   const insertRanking = db.prepare(`
@@ -661,6 +689,16 @@ async function refreshDivision(division: Division) {
         bonus_def_home: played && sh! < sa! && (sa! - sh!) <= 7 ? 1 : 0,
         bonus_def_away: played && sa! < sh! && (sh! - sa!) <= 7 ? 1 : 0,
       });
+
+      if (matchData.ffse_event_id != null) {
+        deleteStaleDuplicates.run({
+          division,
+          ffse_event_id: matchData.ffse_event_id,
+          matchday:      matchData.matchday,
+          home_team:     matchData.home_team,
+          away_team:     matchData.away_team,
+        });
+      }
     }
 
     if (allRankings.length > 0) {
