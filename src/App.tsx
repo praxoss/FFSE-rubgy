@@ -509,6 +509,17 @@ function ManualScoreModal({ allMatches, user, onClose, onSuccess }: {
   const [yellow2, setYellow2] = useState("");
   const [red1, setRed1] = useState("");
   const [red2, setRed2] = useState("");
+  const [bonusOff1, setBonusOff1] = useState(false);
+  const [bonusOff2, setBonusOff2] = useState(false);
+  // null = suit le score (défaite de 7 points ou moins), sinon choix fait à la main
+  const [bonusDefChoice1, setBonusDefChoice1] = useState<boolean | null>(null);
+  const [bonusDefChoice2, setBonusDefChoice2] = useState<boolean | null>(null);
+  const gap = score1 === "" || score2 === "" ? 0 : Number(score1) - Number(score2);
+  const bonusDef1 = bonusDefChoice1 ?? (gap < 0 && gap >= -7);
+  const bonusDef2 = bonusDefChoice2 ?? (gap > 0 && gap <= 7);
+  const changeScore = (setScore: (v: string) => void, value: string) => {
+    setScore(value); setBonusDefChoice1(null); setBonusDefChoice2(null);
+  };
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [success, setSuccess] = useState<string | null>(null);
@@ -529,7 +540,7 @@ function ManualScoreModal({ allMatches, user, onClose, onSuccess }: {
       const res = await fetch(`${window.location.origin}/admin/manual-score`, {
         method: "POST",
         headers: { "Content-Type": "application/json", "Authorization": `Bearer ${idToken}` },
-        body: JSON.stringify({ team1, team2, score1: Number(score1), score2: Number(score2), yellow1: Number(yellow1)||0, yellow2: Number(yellow2)||0, red1: Number(red1)||0, red2: Number(red2)||0 }),
+        body: JSON.stringify({ team1, team2, score1: Number(score1), score2: Number(score2), yellow1: Number(yellow1)||0, yellow2: Number(yellow2)||0, red1: Number(red1)||0, red2: Number(red2)||0, bonusOff1, bonusOff2, bonusDef1, bonusDef2 }),
       });
       const data = await res.json();
       if (!res.ok) { setError(data.error || "Erreur serveur"); return; }
@@ -546,12 +557,12 @@ function ManualScoreModal({ allMatches, user, onClose, onSuccess }: {
     <div className="fixed inset-0 z-[100] flex items-center justify-center p-4">
       <div className="absolute inset-0 bg-black/50 backdrop-blur-sm" onClick={onClose} />
       <motion.div initial={{ opacity: 0, scale: 0.95, y: 10 }} animate={{ opacity: 1, scale: 1, y: 0 }} exit={{ opacity: 0, scale: 0.95, y: 10 }}
-        className="relative bg-white rounded-3xl shadow-2xl border border-neutral-200 w-full max-w-md overflow-hidden">
-        <div className="bg-ffse-navy text-white px-6 py-4 flex items-center justify-between border-b-4 border-ffse-red">
+        className="relative bg-white rounded-3xl shadow-2xl border border-neutral-200 w-full max-w-md max-h-full flex flex-col overflow-hidden">
+        <div className="bg-ffse-navy text-white px-6 py-4 flex items-center justify-between border-b-4 border-ffse-red shrink-0">
           <h2 className="font-display text-xl uppercase tracking-tighter">Saisie manuelle</h2>
           <button onClick={onClose} className="text-blue-300 hover:text-white transition-colors"><X size={20} /></button>
         </div>
-        <div className="p-6 space-y-5">
+        <div className="p-6 space-y-5 overflow-y-auto">
           <div className="space-y-2">
             <label className="text-[10px] uppercase tracking-widest font-bold text-neutral-400">Équipe 1</label>
             <select value={team1} onChange={e => setTeam1(e.target.value)} className={inputClass}>
@@ -576,21 +587,30 @@ function ManualScoreModal({ allMatches, user, onClose, onSuccess }: {
             <div className="grid grid-cols-[1fr_auto_1fr] items-center gap-2">
               <div className="space-y-1">
                 <div className="text-[9px] uppercase tracking-wider font-bold text-neutral-400 text-center truncate">{team1 || "Équipe 1"}</div>
-                <input type="number" min="0" value={score1} onChange={e => setScore1(e.target.value)} placeholder="0" className={smallInputClass} />
+                <input type="number" min="0" value={score1} onChange={e => changeScore(setScore1, e.target.value)} placeholder="0" className={smallInputClass} />
               </div>
               <span className="font-display text-xl text-neutral-300">–</span>
               <div className="space-y-1">
                 <div className="text-[9px] uppercase tracking-wider font-bold text-neutral-400 text-center truncate">{team2 || "Équipe 2"}</div>
-                <input type="number" min="0" value={score2} onChange={e => setScore2(e.target.value)} placeholder="0" className={smallInputClass} />
+                <input type="number" min="0" value={score2} onChange={e => changeScore(setScore2, e.target.value)} placeholder="0" className={smallInputClass} />
               </div>
             </div>
           </div>
           <div className="space-y-2">
-            <label className="text-[10px] uppercase tracking-widest font-bold text-neutral-400">Cartons</label>
+            <label className="text-[10px] uppercase tracking-widest font-bold text-neutral-400">Bonus et cartons</label>
             <div className="grid grid-cols-2 gap-3">
-              {[{ team: team1 || "Équipe 1", y: yellow1, setY: setYellow1, r: red1, setR: setRed1 }, { team: team2 || "Équipe 2", y: yellow2, setY: setYellow2, r: red2, setR: setRed2 }].map(({ team, y, setY, r, setR }) => (
+              {[
+                { team: team1 || "Équipe 1", y: yellow1, setY: setYellow1, r: red1, setR: setRed1, bo: bonusOff1, setBo: setBonusOff1, bd: bonusDef1, setBd: setBonusDefChoice1 },
+                { team: team2 || "Équipe 2", y: yellow2, setY: setYellow2, r: red2, setR: setRed2, bo: bonusOff2, setBo: setBonusOff2, bd: bonusDef2, setBd: setBonusDefChoice2 },
+              ].map(({ team, y, setY, r, setR, bo, setBo, bd, setBd }) => (
                 <div key={team} className="space-y-2">
                   <div className="text-[9px] uppercase tracking-wider font-bold text-neutral-400 truncate">{team}</div>
+                  <div className="grid grid-cols-2 gap-2">
+                    <button type="button" aria-pressed={bo} aria-label={`Bonus offensif ${team}`} title="Bonus offensif" onClick={() => setBo(!bo)}
+                      className={`rounded-lg border px-2 py-2 text-sm font-black font-mono transition-colors ${bo ? "bg-[#DAB455] border-[#DAB455] text-white" : "bg-neutral-100 border-neutral-200 text-neutral-400"}`}>BO</button>
+                    <button type="button" aria-pressed={bd} aria-label={`Bonus défensif ${team}`} title="Bonus défensif" onClick={() => setBd(!bd)}
+                      className={`rounded-lg border px-2 py-2 text-sm font-black font-mono transition-colors ${bd ? "bg-neutral-700 border-neutral-700 text-white" : "bg-neutral-100 border-neutral-200 text-neutral-400"}`}>BD</button>
+                  </div>
                   <div className="flex items-center gap-2">
                     <img src="https://www.lequipe.fr/img/icons/ico_carton_jaune.svg" width={10} height={14} alt="jaune" style={{ height: "auto" }} />
                     <input type="number" min="0" value={y} onChange={e => setY(e.target.value)} placeholder="0" className={smallInputClass} />
@@ -602,6 +622,7 @@ function ManualScoreModal({ allMatches, user, onClose, onSuccess }: {
                 </div>
               ))}
             </div>
+            <p className="text-[11px] text-neutral-500">Au classement : +1 point par bonus, −1 par carton rouge. Le BD se coche seul si la défaite est de 7 points ou moins.</p>
           </div>
           {error && <div className="text-xs text-red-500 font-bold bg-red-50 border border-red-200 px-3 py-2 rounded-lg">{error}</div>}
           {success && <div className="text-xs text-emerald-600 font-bold bg-emerald-50 border border-emerald-200 px-3 py-2 rounded-lg">{success}</div>}

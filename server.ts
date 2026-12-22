@@ -509,6 +509,40 @@ app.get("/api/data", (req, res) => {
   }
 });
 
+// Classement provisoire : ajoute (sign = 1) ou retire (sign = -1) un match saisi à la main.
+// Barème FFSE : victoire 4, nul 2, +1 par bonus, -1 par carton rouge.
+function applyManualMatchToRanking(m: any, sign: 1 | -1) {
+  if (m.score_home === null || m.score_away === null) return;
+  const update = db.prepare(`
+    UPDATE rankings SET
+      played = played + @played,
+      won    = won + @won,
+      drawn  = drawn + @drawn,
+      lost   = lost + @lost,
+      bonus  = bonus + @bonus,
+      points = points + @points,
+      updated_at = CURRENT_TIMESTAMP
+    WHERE team = @team AND division = @division
+  `);
+  const applySide = (team: string, scored: number, conceded: number, bonus: number, red: number) => {
+    const won = scored > conceded ? 1 : 0;
+    const drawn = scored === conceded ? 1 : 0;
+    const lost = scored < conceded ? 1 : 0;
+    update.run({
+      team,
+      division: m.division,
+      played: sign,
+      won:    sign * won,
+      drawn:  sign * drawn,
+      lost:   sign * lost,
+      bonus:  sign * bonus,
+      points: sign * (4 * won + 2 * drawn + bonus - red),
+    });
+  };
+  applySide(m.home_team, m.score_home, m.score_away, (m.bonus_off_home || 0) + (m.bonus_def_home || 0), m.red_home || 0);
+  applySide(m.away_team, m.score_away, m.score_home, (m.bonus_off_away || 0) + (m.bonus_def_away || 0), m.red_away || 0);
+}
+
 async function refreshDivision(division: Division) {
   const { leagueId, tableId } = DIVISIONS[division];
   const [rawMatches, teamMap, allRankings] = await Promise.all([
@@ -704,6 +738,15 @@ async function refreshDivision(division: Division) {
     if (allRankings.length > 0) {
       db.prepare("DELETE FROM rankings WHERE division = ?").run(division);
       for (const r of allRankings) insertRanking.run({ ...r, division });
+
+      // Le classement FFSE vient d'être réécrit : y remettre les scores manuels
+      const manualMatches = db.prepare(
+        "SELECT * FROM matches WHERE division = ? AND manual = 1"
+      ).all(division) as any[];
+      for (const m of manualMatches) applyManualMatchToRanking(m, 1);
+      if (manualMatches.length > 0) {
+        console.log(`[refresh] ${division.toUpperCase()} — ${manualMatches.length} scores manuels réappliqués`);
+      }
     }
     db.prepare("INSERT OR REPLACE INTO metadata (key, value) VALUES ('last_update', CURRENT_TIMESTAMP)").run();
   })();
@@ -715,6 +758,7 @@ async function refreshDivision(division: Division) {
     AND score_home IS NOT NULL
     AND tries_home = 0
     AND tries_away = 0
+    AND manual = 0
     AND ffse_event_id IS NOT NULL
   `).all(division) as any[];
 
@@ -767,29 +811,6 @@ async function refreshDivision(division: Division) {
     } catch (e) {
       console.warn(`[refresh] Failed to fetch stats for event ${m.ffse_event_id}:`, e);
     }
-  }
-
-  // Réappliquer les scores manuels sur le classement fraîchement mis à jour
-  const manualMatches = db.prepare(`
-    SELECT * FROM matches WHERE division = ? AND manual = 1
-  `).all(division) as any[];
-
-  for (const m of manualMatches) {
-    if (m.score_home !== null && m.score_away !== null) {
-      if (m.score_home !== m.score_away) {
-        const winner = m.score_home > m.score_away ? m.home_team : m.away_team;
-        const loser = m.score_home > m.score_away ? m.away_team : m.home_team;
-        db.prepare(`UPDATE rankings SET points = points + 4, played = played + 1, won = won + 1 WHERE team = ? AND division = ?`).run(winner, division);
-        db.prepare(`UPDATE rankings SET played = played + 1, lost = lost + 1 WHERE team = ? AND division = ?`).run(loser, division);
-      } else {
-        db.prepare(`UPDATE rankings SET points = points + 2, played = played + 1, drawn = drawn + 1 WHERE team = ? AND division = ?`).run(m.home_team, division);
-        db.prepare(`UPDATE rankings SET points = points + 2, played = played + 1, drawn = drawn + 1 WHERE team = ? AND division = ?`).run(m.away_team, division);
-      }
-    }
-  }
-
-  if (manualMatches.length > 0) {
-    console.log(`[refresh] ${division.toUpperCase()} — ${manualMatches.length} scores manuels réappliqués`);
   }
 
   console.log(`[refresh] ${division.toUpperCase()} done — ${allMatches.length} matches, ${allRankings.length} teams`);
@@ -851,7 +872,7 @@ app.get("/admin/debug-fetch", authenticateAdmin, async (req, res) => {
 
 app.post("/admin/manual-score", authenticateAdmin, async (req, res) => {
   try {
-    const { team1, team2, score1, score2, yellow1, yellow2, red1, red2 } = req.body;
+    const { team1, team2, score1, score2, yellow1, yellow2, red1, red2, bonusOff1, bonusOff2, bonusDef1, bonusDef2 } = req.body;
 
     if (!team1 || !team2 || score1 === undefined || score2 === undefined) {
       return res.status(400).json({ error: "Paramètres manquants" });
@@ -872,58 +893,32 @@ app.post("/admin/manual-score", authenticateAdmin, async (req, res) => {
     const ya = Number(isNormal ? yellow2 : yellow1) || 0;
     const rh = Number(isNormal ? red1 : red2) || 0;
     const ra = Number(isNormal ? red2 : red1) || 0;
+    const boh = (isNormal ? bonusOff1 : bonusOff2) ? 1 : 0;
+    const boa = (isNormal ? bonusOff2 : bonusOff1) ? 1 : 0;
+    const bdh = (isNormal ? bonusDef1 : bonusDef2) ? 1 : 0;
+    const bda = (isNormal ? bonusDef2 : bonusDef1) ? 1 : 0;
 
-    db.prepare(`
-      UPDATE matches SET
-        score_home  = ?,
-        score_away  = ?,
-        yellow_home = ?,
-        yellow_away = ?,
-        red_home    = ?,
-        red_away    = ?,
-        manual      = 1,
-        updated_at  = CURRENT_TIMESTAMP
-      WHERE id = ?
-    `).run(sh, sa, yh, ya, rh, ra, match.id);
+    db.transaction(() => {
+      db.prepare(`
+        UPDATE matches SET
+          score_home     = ?,
+          score_away     = ?,
+          yellow_home    = ?,
+          yellow_away    = ?,
+          red_home       = ?,
+          red_away       = ?,
+          bonus_off_home = ?,
+          bonus_off_away = ?,
+          bonus_def_home = ?,
+          bonus_def_away = ?,
+          manual         = 1,
+          updated_at     = CURRENT_TIMESTAMP
+        WHERE id = ?
+      `).run(sh, sa, yh, ya, rh, ra, boh, boa, bdh, bda, match.id);
 
-    // Mettre à jour le classement provisoire
-    const division = match.division;
-    if (sh !== sa) {
-      const winner = sh > sa ? match.home_team : match.away_team;
-      const loser = sh > sa ? match.away_team : match.home_team;
-      db.prepare(`
-        UPDATE rankings SET
-          points = points + 4,
-          played = played + 1,
-          won    = won + 1,
-          updated_at = CURRENT_TIMESTAMP
-        WHERE team = ? AND division = ?
-      `).run(winner, division);
-      db.prepare(`
-        UPDATE rankings SET
-          played = played + 1,
-          lost   = lost + 1,
-          updated_at = CURRENT_TIMESTAMP
-        WHERE team = ? AND division = ?
-      `).run(loser, division);
-    } else {
-      db.prepare(`
-        UPDATE rankings SET
-          points = points + 2,
-          played = played + 1,
-          drawn  = drawn + 1,
-          updated_at = CURRENT_TIMESTAMP
-        WHERE team = ? AND division = ?
-      `).run(match.home_team, division);
-      db.prepare(`
-        UPDATE rankings SET
-          points = points + 2,
-          played = played + 1,
-          drawn  = drawn + 1,
-          updated_at = CURRENT_TIMESTAMP
-        WHERE team = ? AND division = ?
-      `).run(match.away_team, division);
-    }
+      // Mettre à jour le classement provisoire
+      applyManualMatchToRanking(db.prepare("SELECT * FROM matches WHERE id = ?").get(match.id), 1);
+    })();
 
     res.json({
       success: true,
@@ -942,31 +937,7 @@ app.post("/admin/clear-manual", authenticateAdmin, async (req, res) => {
   try {
     const manualMatches = db.prepare(`SELECT * FROM matches WHERE manual = 1`).all() as any[];
 
-    for (const m of manualMatches) {
-      if (m.score_home !== null && m.score_away !== null) {
-        if (m.score_home !== m.score_away) {
-          const winner = m.score_home > m.score_away ? m.home_team : m.away_team;
-          const loser = m.score_home > m.score_away ? m.away_team : m.home_team;
-          db.prepare(`
-            UPDATE rankings SET points = points - 4, played = played - 1, won = won - 1
-            WHERE team = ? AND division = ?
-          `).run(winner, m.division);
-          db.prepare(`
-            UPDATE rankings SET played = played - 1, lost = lost - 1
-            WHERE team = ? AND division = ?
-          `).run(loser, m.division);
-        } else {
-          db.prepare(`
-            UPDATE rankings SET points = points - 2, played = played - 1, drawn = drawn - 1
-            WHERE team = ? AND division = ?
-          `).run(m.home_team, m.division);
-          db.prepare(`
-            UPDATE rankings SET points = points - 2, played = played - 1, drawn = drawn - 1
-            WHERE team = ? AND division = ?
-          `).run(m.away_team, m.division);
-        }
-      }
-    }
+    for (const m of manualMatches) applyManualMatchToRanking(m, -1);
 
     const result = db.prepare(`
       UPDATE matches SET
@@ -976,6 +947,10 @@ app.post("/admin/clear-manual", authenticateAdmin, async (req, res) => {
         yellow_away = 0,
         red_home    = 0,
         red_away    = 0,
+        bonus_off_home = 0,
+        bonus_off_away = 0,
+        bonus_def_home = 0,
+        bonus_def_away = 0,
         manual      = 0,
         updated_at  = CURRENT_TIMESTAMP
       WHERE manual = 1
