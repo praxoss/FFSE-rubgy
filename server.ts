@@ -892,10 +892,10 @@ app.post("/admin/manual-score", authenticateAdmin, async (req, res) => {
     const match = db.prepare(`
       SELECT * FROM matches
       WHERE ((home_team = ? AND away_team = ?) OR (home_team = ? AND away_team = ?))
-      AND score_home IS NULL
+      AND (score_home IS NULL OR manual = 1)
     `).get(team1, team2, team2, team1) as any;
 
-    if (!match) return res.status(404).json({ error: "Match non trouvé ou déjà joué" });
+    if (!match) return res.status(404).json({ error: "Match non trouvé, ou score déjà publié par la FFSE" });
 
     const isNormal = match.home_team === team1;
     const sh = Number(isNormal ? score1 : score2);
@@ -910,6 +910,9 @@ app.post("/admin/manual-score", authenticateAdmin, async (req, res) => {
     const bda = (isNormal ? bonusDef2 : bonusDef1) ? 1 : 0;
 
     db.transaction(() => {
+      // Modification d'un score déjà saisi : retirer d'abord l'ancien du classement
+      if (match.manual === 1) applyManualMatchToRanking(match, -1);
+
       db.prepare(`
         UPDATE matches SET
           score_home     = ?,

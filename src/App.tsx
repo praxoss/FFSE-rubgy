@@ -499,7 +499,8 @@ function PlayoffBracket({ rankings, division }: { rankings: Ranking[]; division:
 function ManualScoreModal({ allMatches, user, onClose, onSuccess }: {
   allMatches: Match[]; user: User; onClose: () => void; onSuccess: () => void;
 }) {
-  const futureMatches = allMatches.filter(m => m.score_home === null);
+  // Matchs sans score, plus ceux déjà saisis à la main (modifiables)
+  const editableMatches = allMatches.filter(m => m.score_home === null || !!m.manual);
   const allTeams = Array.from(new Set(allMatches.map(m => m.home_team))).sort();
   const [team1, setTeam1] = useState("");
   const [team2, setTeam2] = useState("");
@@ -526,13 +527,38 @@ function ManualScoreModal({ allMatches, user, onClose, onSuccess }: {
 
   const matchFound = useMemo(() => {
     if (!team1 || !team2 || team1 === team2) return null;
-    return futureMatches.find(m =>
+    return editableMatches.find(m =>
       (m.home_team === team1 && m.away_team === team2) || (m.home_team === team2 && m.away_team === team1)
     ) || null;
-  }, [team1, team2, futureMatches]);
+  }, [team1, team2, editableMatches]);
+  const isEdit = !!matchFound?.manual;
+
+  // Match déjà saisi à la main : reprendre ses valeurs ; les vider si on change ensuite de match
+  const [prefilled, setPrefilled] = useState(false);
+  useEffect(() => {
+    if (!isEdit && !prefilled) return;
+    const m = isEdit ? matchFound : null;
+    const isHome = m?.home_team === team1;
+    const value = (home?: number | null, away?: number | null) => {
+      const v = isHome ? home : away;
+      return m && v != null ? String(v) : "";
+    };
+    const card = (home?: number, away?: number) => value(home || null, away || null);
+    setScore1(value(m?.score_home, m?.score_away));
+    setScore2(value(m?.score_away, m?.score_home));
+    setYellow1(card(m?.yellow_home, m?.yellow_away));
+    setYellow2(card(m?.yellow_away, m?.yellow_home));
+    setRed1(card(m?.red_home, m?.red_away));
+    setRed2(card(m?.red_away, m?.red_home));
+    setBonusOff1(!!(isHome ? m?.bonus_off_home : m?.bonus_off_away));
+    setBonusOff2(!!(isHome ? m?.bonus_off_away : m?.bonus_off_home));
+    setBonusDefChoice1(m ? !!(isHome ? m.bonus_def_home : m.bonus_def_away) : null);
+    setBonusDefChoice2(m ? !!(isHome ? m.bonus_def_away : m.bonus_def_home) : null);
+    setPrefilled(isEdit);
+  }, [matchFound?.id, isEdit, team1]);
 
   const handleSubmit = async () => {
-    if (!matchFound) { setError("Aucun match à venir trouvé entre ces deux équipes."); return; }
+    if (!matchFound) { setError("Aucun match à saisir ou à modifier entre ces deux équipes."); return; }
     if (score1 === "" || score2 === "") { setError("Les scores sont obligatoires."); return; }
     setSubmitting(true); setError(null);
     try {
@@ -544,7 +570,7 @@ function ManualScoreModal({ allMatches, user, onClose, onSuccess }: {
       });
       const data = await res.json();
       if (!res.ok) { setError(data.error || "Erreur serveur"); return; }
-      setSuccess(`Score enregistré : ${data.home_team} ${data.score}`);
+      setSuccess(`Score ${isEdit ? "modifié" : "enregistré"} : ${data.home_team} ${data.score}`);
       setTimeout(() => { onSuccess(); onClose(); }, 1500);
     } catch (e: any) { setError(e.message); }
     finally { setSubmitting(false); }
@@ -579,7 +605,7 @@ function ManualScoreModal({ allMatches, user, onClose, onSuccess }: {
           </div>
           {team1 && team2 && (
             <div className={`text-xs font-bold px-3 py-2 rounded-lg ${matchFound ? "bg-emerald-50 text-emerald-600 border border-emerald-200" : "bg-red-50 text-red-500 border border-red-200"}`}>
-              {matchFound ? `✓ Match trouvé — J${matchFound.matchday} · ${matchFound.date}` : "✗ Aucun match à venir entre ces deux équipes"}
+              {isEdit ? `✓ Score déjà saisi — J${matchFound!.matchday} · tu peux le modifier` : matchFound ? `✓ Match trouvé — J${matchFound.matchday} · ${matchFound.date}` : "✗ Aucun match à saisir ou à modifier entre ces deux équipes"}
             </div>
           )}
           <div className="space-y-2">
@@ -628,7 +654,7 @@ function ManualScoreModal({ allMatches, user, onClose, onSuccess }: {
           {success && <div className="text-xs text-emerald-600 font-bold bg-emerald-50 border border-emerald-200 px-3 py-2 rounded-lg">{success}</div>}
           <button onClick={handleSubmit} disabled={submitting || !matchFound || score1 === "" || score2 === ""}
             className="w-full bg-ffse-navy text-white py-3 rounded-xl font-bold uppercase tracking-wider text-sm hover:bg-ffse-navy/90 transition-colors disabled:opacity-40 disabled:cursor-not-allowed flex items-center justify-center gap-2">
-            {submitting ? <RefreshCw size={14} className="animate-spin" /> : <PenLine size={14} />} Enregistrer
+            {submitting ? <RefreshCw size={14} className="animate-spin" /> : <PenLine size={14} />} {isEdit ? "Modifier" : "Enregistrer"}
           </button>
         </div>
       </motion.div>
