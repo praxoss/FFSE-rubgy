@@ -332,7 +332,7 @@ async function fetchStandingsFromAPI(tableId: number): Promise<any[]> {
       won:    Number(row.g)       || 0,
       drawn:  Number(row.n)       || 0,
       lost:   Number(row.p)       || 0,
-      bonus:  (Number(row.pb) || 0) + (Number(row.pp) || 0),
+      bonus:  Number(row.pb)      || 0, // pp = points perdus (cartons rouges), déjà déduits de pts
       diff:   Number(row.twofive) || 0,
       points: Number(row.pts)     || 0,
     }))
@@ -456,6 +456,15 @@ function parseEventStats(event: any) {
 
 // ── API Routes ────────────────────────────────────────────
 
+// Ordre du classement FFSE : points, puis moins de cartons rouges, puis différence de points.
+const RANKING_ORDER = `
+  r.points DESC,
+  (SELECT COALESCE(SUM(CASE WHEN m.home_team = r.team THEN m.red_home ELSE m.red_away END), 0)
+   FROM matches m
+   WHERE m.division = r.division AND r.team IN (m.home_team, m.away_team)) ASC,
+  r.diff DESC
+`;
+
 app.get("/api/data", (req, res) => {
   try {
     const getRankings = (division: string) => {
@@ -464,7 +473,7 @@ app.get("/api/data", (req, res) => {
         FROM rankings r
         LEFT JOIN clubs c ON r.team = c.name
         WHERE r.division = ?
-        ORDER BY r.points DESC, r.diff DESC
+        ORDER BY ${RANKING_ORDER}
       `).all(division) as any[];
 
       return rows.map((r, idx) => {
@@ -520,6 +529,7 @@ function applyManualMatchToRanking(m: any, sign: 1 | -1) {
       drawn  = drawn + @drawn,
       lost   = lost + @lost,
       bonus  = bonus + @bonus,
+      diff   = diff + @diff,
       points = points + @points,
       updated_at = CURRENT_TIMESTAMP
     WHERE team = @team AND division = @division
@@ -536,6 +546,7 @@ function applyManualMatchToRanking(m: any, sign: 1 | -1) {
       drawn:  sign * drawn,
       lost:   sign * lost,
       bonus:  sign * bonus,
+      diff:   sign * (scored - conceded),
       points: sign * (4 * won + 2 * drawn + bonus - red),
     });
   };
@@ -643,7 +654,7 @@ async function refreshDivision(division: Division) {
   db.transaction(() => {
     // Sauvegarder positions actuelles avant MAJ
     const currentRankings = db.prepare(
-      "SELECT team, points FROM rankings WHERE division = ? ORDER BY points DESC, diff DESC"
+      `SELECT r.team, r.points FROM rankings r WHERE r.division = ? ORDER BY ${RANKING_ORDER}`
     ).all(division) as any[];
 
     if (currentRankings.length > 0) {
